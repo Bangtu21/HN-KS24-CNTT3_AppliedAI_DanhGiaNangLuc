@@ -1,6 +1,8 @@
 package vn.rikkei.helpdesk;
 
+import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.hasSize;
+import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.verify;
@@ -147,14 +149,14 @@ class AiTriageTest {
     }
 
     @Test
-    void triageLocBoBaiVietBiaVaBatNeedsReviewKhiLlmBiaId() throws Exception {
+    void triageLocBoBaiVietBiaTrungToiDa3GiuThuTuVaChuanHoaChuHoa() throws Exception {
         when(llmClient.complete(anyString(), anyString())).thenReturn("""
                 ```json
                 {
-                  "category": "BILLING",
-                  "priority": "HIGH",
-                  "articleIds": [3, 999],
-                  "replyDraft": "Chào anh/chị, chúng tôi đã tiếp nhận yêu cầu."
+                  "category": "  billing ",
+                  "priority": "urgent",
+                  "articleIds": [5, 999, 3, 5, "abc", 1, 2, 4],
+                  "replyDraft": "   Chào anh/chị, chúng tôi đã tiếp nhận yêu cầu.   "
                 }
                 ```
                 """);
@@ -163,9 +165,72 @@ class AiTriageTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"subject\":\"Trừ tiền\",\"body\":\"Bị trừ tiền sai\"}"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.articles", hasSize(1)))
-                .andExpect(jsonPath("$.articles[0].id").value(3))
-                .andExpect(jsonPath("$.articles[0].title").value("Hoàn tiền khi bị trừ tiền hai lần"))
+                .andExpect(jsonPath("$.category").value("BILLING"))
+                .andExpect(jsonPath("$.priority").value("URGENT"))
+                .andExpect(jsonPath("$.articles", hasSize(3)))
+                .andExpect(jsonPath("$.articles[*].id", contains(5, 3, 1)))
+                .andExpect(jsonPath("$.articles[0].title").value("Theo dõi đơn hàng"))
+                .andExpect(jsonPath("$.articles[1].title").value("Hoàn tiền khi bị trừ tiền hai lần"))
+                .andExpect(jsonPath("$.articles[2].title").value("Đổi mật khẩu tài khoản"))
+                .andExpect(jsonPath("$.replyDraft").value("Chào anh/chị, chúng tôi đã tiếp nhận yêu cầu."))
+                .andExpect(jsonPath("$.needsReview").value(false))
+                .andExpect(jsonPath("$.model").value("gemini-2.5-flash"));
+    }
+
+    @Test
+    void triageCategoryHoacPrioritySaiHoacThieuDeNullVaBatNeedsReview() throws Exception {
+        // category ngoài danh sách cho phép -> null, needsReview = true
+        when(llmClient.complete(anyString(), anyString())).thenReturn("""
+                {
+                  "category": "PAYMENT_UNKNOWN",
+                  "priority": "HIGH",
+                  "articleIds": [3],
+                  "replyDraft": "Chào anh/chị."
+                }
+                """);
+
+        mvc.perform(post("/api/ai/triage")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"subject\":\"Hỏi về phí\",\"body\":\"Nội dung\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.category", nullValue()))
+                .andExpect(jsonPath("$.priority").value("HIGH"))
                 .andExpect(jsonPath("$.needsReview").value(true));
+
+        // priority thiếu, replyDraft thiếu -> priority null, replyDraft "", needsReview = true
+        when(llmClient.complete(anyString(), anyString())).thenReturn("""
+                {
+                  "category": "ACCOUNT",
+                  "articleIds": []
+                }
+                """);
+
+        mvc.perform(post("/api/ai/triage")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"subject\":\"Quên mật khẩu\",\"body\":\"Không vào được\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.category").value("ACCOUNT"))
+                .andExpect(jsonPath("$.priority", nullValue()))
+                .andExpect(jsonPath("$.articles", hasSize(0)))
+                .andExpect(jsonPath("$.replyDraft").value(""))
+                .andExpect(jsonPath("$.needsReview").value(true));
+    }
+
+    @Test
+    void triageReplyDraftCatKhoangTrangVaToiDa1000KyTu() throws Exception {
+        String longDraft = "   " + "a".repeat(1200) + "   ";
+        when(llmClient.complete(anyString(), anyString())).thenReturn(
+                objectMapper.writeValueAsString(Map.of(
+                        "category", "SHIPPING",
+                        "priority", "LOW",
+                        "articleIds", new int[]{5},
+                        "replyDraft", longDraft)));
+
+        mvc.perform(post("/api/ai/triage")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"subject\":\"Đơn hàng\",\"body\":\"Tra cứu đơn\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.replyDraft").value("a".repeat(1000)))
+                .andExpect(jsonPath("$.needsReview").value(false));
     }
 }
