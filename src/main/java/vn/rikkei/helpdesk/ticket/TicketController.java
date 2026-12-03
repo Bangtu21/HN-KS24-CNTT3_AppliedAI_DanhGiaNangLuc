@@ -37,6 +37,11 @@ public class TicketController {
         return ticketService.findSlaBreaches();
     }
 
+    @GetMapping("/stats")
+    public TicketStatsResponse stats() {
+        return ticketService.stats();
+    }
+
     @GetMapping("/{id}")
     public TicketResponse getById(@PathVariable Long id) {
         return ticketService.getById(id);

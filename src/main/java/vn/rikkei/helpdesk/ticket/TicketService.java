@@ -3,6 +3,7 @@ package vn.rikkei.helpdesk.ticket;
 import java.time.LocalDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -117,6 +118,37 @@ public class TicketService {
                         .reversed()
                         .thenComparing(SlaBreachResponse::id))
                 .toList();
+    }
+
+    @Transactional(readOnly = true)
+    public TicketStatsResponse stats() {
+        Map<String, Long> byStatus = new LinkedHashMap<>();
+        byStatus.put("OPEN", 0L);
+        byStatus.put("IN_PROGRESS", 0L);
+        byStatus.put("RESOLVED", 0L);
+        byStatus.put("CLOSED", 0L);
+        for (Object[] row : ticketRepository.countByStatus()) {
+            String key = (String) row[0];
+            long count = ((Number) row[1]).longValue();
+            if (byStatus.containsKey(key)) {
+                byStatus.put(key, count);
+            }
+        }
+
+        Map<String, Long> byPriority = new LinkedHashMap<>();
+        byPriority.put("LOW", 0L);
+        byPriority.put("MEDIUM", 0L);
+        byPriority.put("HIGH", 0L);
+        byPriority.put("URGENT", 0L);
+        for (Object[] row : ticketRepository.countByPriority()) {
+            String key = (String) row[0];
+            long count = ((Number) row[1]).longValue();
+            if (byPriority.containsKey(key)) {
+                byPriority.put(key, count);
+            }
+        }
+
+        return new TicketStatsResponse(ticketRepository.count(), byStatus, byPriority);
     }
 
     Ticket tim(Long id) {
