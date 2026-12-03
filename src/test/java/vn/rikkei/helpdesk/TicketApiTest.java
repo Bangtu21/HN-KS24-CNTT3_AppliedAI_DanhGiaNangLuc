@@ -2,6 +2,7 @@ package vn.rikkei.helpdesk;
 
 import static org.hamcrest.Matchers.contains;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -85,5 +86,67 @@ class TicketApiTest {
                         .param("size", "2"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.content[*].id", contains(id2, id1)));
+    }
+
+    @Test
+    @Transactional
+    void b2_khongChoDongTrucTiepYeuCauDangOpen() throws Exception {
+        // Ticket id=1 đang có trạng thái OPEN trong data.sql
+        mvc.perform(patch("/api/tickets/1/status")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\":\"CLOSED\"}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.status").value(409))
+                .andExpect(jsonPath("$.error").value("INVALID_TRANSITION"));
+
+        // Trạng thái của ticket id=1 vẫn giữ nguyên OPEN
+        mvc.perform(get("/api/tickets/1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("OPEN"));
+    }
+
+    @Test
+    @Transactional
+    void b2_choPhepChuyenTrangThaiDungQuyTrinhTuOpenDenClosed() throws Exception {
+        // OPEN -> IN_PROGRESS
+        mvc.perform(patch("/api/tickets/1/status")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\":\"IN_PROGRESS\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("IN_PROGRESS"));
+
+        // IN_PROGRESS -> RESOLVED
+        mvc.perform(patch("/api/tickets/1/status")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\":\"RESOLVED\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("RESOLVED"));
+
+        // RESOLVED -> IN_PROGRESS (mở lại để xử lý tiếp)
+        mvc.perform(patch("/api/tickets/1/status")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\":\"IN_PROGRESS\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("IN_PROGRESS"));
+
+        // IN_PROGRESS -> RESOLVED -> CLOSED
+        mvc.perform(patch("/api/tickets/1/status")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\":\"RESOLVED\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("RESOLVED"));
+
+        mvc.perform(patch("/api/tickets/1/status")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\":\"CLOSED\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("CLOSED"));
+
+        // CLOSED không thể chuyển sang trạng thái khác
+        mvc.perform(patch("/api/tickets/1/status")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\":\"IN_PROGRESS\"}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error").value("INVALID_TRANSITION"));
     }
 }
