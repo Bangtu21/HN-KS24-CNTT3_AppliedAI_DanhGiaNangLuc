@@ -1,9 +1,12 @@
 package vn.rikkei.helpdesk.ticket;
 
 import java.time.LocalDateTime;
+import java.time.temporal.ChronoUnit;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
 import org.springframework.http.HttpStatus;
@@ -24,6 +27,13 @@ public class TicketService {
             "IN_PROGRESS", List.of("RESOLVED"),
             "RESOLVED", List.of("CLOSED", "IN_PROGRESS"),
             "CLOSED", List.of());
+
+    /** SLA (số giờ tối đa được phép mở) theo mức ưu tiên. */
+    static final Map<String, Integer> SLA_HOURS = Map.of(
+            "URGENT", 4,
+            "HIGH", 24,
+            "MEDIUM", 72,
+            "LOW", 168);
 
     private final TicketRepository ticketRepository;
 
@@ -83,6 +93,30 @@ public class TicketService {
             t.setStatus("IN_PROGRESS");
         }
         return TicketResponse.from(t);
+    }
+
+    @Transactional(readOnly = true)
+    public List<SlaBreachResponse> findSlaBreaches() {
+        LocalDateTime now = LocalDateTime.now();
+        return ticketRepository.findByStatusIn(List.of("OPEN", "IN_PROGRESS")).stream()
+                .map(t -> {
+                    Integer sla = SLA_HOURS.get(t.getPriority());
+                    if (sla == null) {
+                        return null;
+                    }
+                    long hoursOpen = ChronoUnit.HOURS.between(t.getCreatedAt(), now);
+                    if (hoursOpen <= sla) {
+                        return null;
+                    }
+                    return new SlaBreachResponse(
+                            t.getId(), t.getSubject(), t.getPriority(), t.getStatus(),
+                            t.getCreatedAt(), hoursOpen, sla);
+                })
+                .filter(Objects::nonNull)
+                .sorted(Comparator.comparingLong((SlaBreachResponse r) -> r.hoursOpen() - r.slaHours())
+                        .reversed()
+                        .thenComparing(SlaBreachResponse::id))
+                .toList();
     }
 
     Ticket tim(Long id) {
