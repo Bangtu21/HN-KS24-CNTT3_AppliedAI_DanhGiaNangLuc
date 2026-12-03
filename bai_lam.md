@@ -20,7 +20,7 @@ Công cụ AI đã dùng (ví dụ ChatGPT, Gemini, Claude, Copilot): Gemini
 
 | Lỗi | Nguyên nhân (tệp, dòng) | Cách sửa | Test chứng minh |
 |---|---|---|---|
-| B1 |  |  |  |
+| B1 | `src/main/java/vn/rikkei/helpdesk/ticket/TicketService.java`, dòng 38: phương thức `search()` sắp xếp tăng dần (`Sort.by("createdAt").ascending().and(Sort.by("id").ascending())`) nên đẩy yêu cầu cũ nhất lên đầu. | Đổi chiều sắp xếp thành giảm dần: `Sort.by("createdAt").descending().and(Sort.by("id").descending())` để yêu cầu mới nhất lên đầu (và giữ đúng thứ tự tạo khi hai yêu cầu có cùng giây `createdAt`). | `src/test/java/vn/rikkei/helpdesk/TicketApiTest.java` (`b1_danhSachYeuCauSapXepMoiNhatLenDau`, `b1_yeuCauMoiTaoXuatHienODauDanhSachVaDungThuTuKhiCungGiay`) + `TuKiemTraTest`. Trước khi sửa: fail 2/2 test B1 (trả về thứ tự id `[3, 1, 2, 4]` thay vì `[4, 2, 1, 3]`). Sau khi sửa: chạy Gradle `test --rerun-tasks` đạt 4/4 test (`BUILD SUCCESSFUL`). |
 | B2 |  |  |  |
 | B3 |  |  |  |
 
