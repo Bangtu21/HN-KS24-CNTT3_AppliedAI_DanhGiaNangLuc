@@ -1,6 +1,8 @@
 package vn.rikkei.helpdesk;
 
 import static org.hamcrest.Matchers.contains;
+import static org.hamcrest.Matchers.notNullValue;
+import static org.hamcrest.Matchers.nullValue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -148,5 +150,54 @@ class TicketApiTest {
                         .content("{\"status\":\"IN_PROGRESS\"}"))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.error").value("INVALID_TRANSITION"));
+    }
+
+    @Test
+    @Transactional
+    void b3_chuyenSangResolvedPhaiCapNhatResolvedAtVaXoaKhiMoLai() throws Exception {
+        // Ticket id=2 đang IN_PROGRESS và resolvedAt = null trong data.sql
+        MvcResult resolvedRes = mvc.perform(patch("/api/tickets/2/status")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\":\"RESOLVED\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("RESOLVED"))
+                .andExpect(jsonPath("$.resolvedAt", notNullValue()))
+                .andReturn();
+
+        String resolvedAt = objectMapper.readTree(resolvedRes.getResponse().getContentAsString())
+                .get("resolvedAt").asText();
+
+        // Kiểm tra lại bằng GET để chắc chắn đã lưu xuống DB
+        mvc.perform(get("/api/tickets/2"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.resolvedAt").value(resolvedAt));
+
+        // Mở lại RESOLVED -> IN_PROGRESS phải xoá resolvedAt về null
+        mvc.perform(patch("/api/tickets/2/status")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\":\"IN_PROGRESS\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("IN_PROGRESS"))
+                .andExpect(jsonPath("$.resolvedAt", nullValue()));
+    }
+
+    @Test
+    @Transactional
+    void b3_dongYeuCauTuResolvedGiuNguyenResolvedAt() throws Exception {
+        // Ticket id=3 đang RESOLVED và đã có sẵn resolvedAt trong data.sql
+        MvcResult before = mvc.perform(get("/api/tickets/3"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("RESOLVED"))
+                .andExpect(jsonPath("$.resolvedAt", notNullValue()))
+                .andReturn();
+        String originalResolvedAt = objectMapper.readTree(before.getResponse().getContentAsString())
+                .get("resolvedAt").asText();
+
+        mvc.perform(patch("/api/tickets/3/status")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\":\"CLOSED\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("CLOSED"))
+                .andExpect(jsonPath("$.resolvedAt").value(originalResolvedAt));
     }
 }
