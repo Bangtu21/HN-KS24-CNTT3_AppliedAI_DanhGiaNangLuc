@@ -2,6 +2,7 @@ package vn.rikkei.helpdesk.ticket;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
@@ -67,6 +68,19 @@ public class TicketService {
         }
         if (moi.equals("IN_PROGRESS")) {
             t.setResolvedAt(null);
+        }
+        return TicketResponse.from(t);
+    }
+
+    public TicketResponse assign(Long id, String assignee) {
+        Ticket t = tim(id);
+        if (t.getStatus().equals("RESOLVED") || t.getStatus().equals("CLOSED")) {
+            throw new BusinessException(HttpStatus.CONFLICT, "INVALID_STATE",
+                    "Không thể phân công yêu cầu đang ở trạng thái " + t.getStatus());
+        }
+        t.setAssignee(assignee.trim().toLowerCase(Locale.ROOT));
+        if (t.getStatus().equals("OPEN")) {
+            t.setStatus("IN_PROGRESS");
         }
         return TicketResponse.from(t);
     }
