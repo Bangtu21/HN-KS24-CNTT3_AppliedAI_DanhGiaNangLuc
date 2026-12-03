@@ -2,9 +2,12 @@ package vn.rikkei.helpdesk;
 
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.hasSize;
+import static org.hamcrest.Matchers.not;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -232,5 +235,76 @@ class AiTriageTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.replyDraft").value("a".repeat(1000)))
                 .andExpect(jsonPath("$.needsReview").value(false));
+    }
+
+    @Test
+    void triageDocDuocJsonCoChuThuaTruocSauVaMarkdownFence() throws Exception {
+        when(llmClient.complete(anyString(), anyString())).thenReturn("""
+                Dưới đây là kết quả phân loại cho yêu cầu này:
+                {"category":"SHIPPING","priority":"MEDIUM","articleIds":[5],"replyDraft":"Vui lòng kiểm tra mã {VD01} trong email."}
+                Chúc anh/chị một ngày tốt lành!
+                """);
+
+        mvc.perform(post("/api/ai/triage")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"subject\":\"Chậm giao hàng\",\"body\":\"Đơn hàng chưa tới\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.category").value("SHIPPING"))
+                .andExpect(jsonPath("$.priority").value("MEDIUM"))
+                .andExpect(jsonPath("$.articles[0].id").value(5))
+                .andExpect(jsonPath("$.replyDraft").value("Vui lòng kiểm tra mã {VD01} trong email."))
+                .andExpect(jsonPath("$.needsReview").value(false));
+
+        verify(llmClient, times(1)).complete(anyString(), anyString());
+    }
+
+    @Test
+    void triageJsonHongLanMotGoiLaiDungMotLanThanhCong() throws Exception {
+        when(llmClient.complete(anyString(), anyString()))
+                .thenReturn("Xin lỗi tôi không trả JSON lần này")
+                .thenReturn("""
+                        {"category":"ACCOUNT","priority":"HIGH","articleIds":[1],"replyDraft":"Vui lòng đổi mật khẩu."}
+                        """);
+
+        mvc.perform(post("/api/ai/triage")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"subject\":\"Quên mật khẩu\",\"body\":\"Không đăng nhập được\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.category").value("ACCOUNT"))
+                .andExpect(jsonPath("$.priority").value("HIGH"))
+                .andExpect(jsonPath("$.articles[0].id").value(1));
+
+        verify(llmClient, times(2)).complete(anyString(), anyString());
+    }
+
+    @Test
+    void triageJsonHongCaHaiLanTra502AiBadOutput() throws Exception {
+        when(llmClient.complete(anyString(), anyString()))
+                .thenReturn("không phải json 1")
+                .thenReturn("[1, 2, 3]");
+
+        mvc.perform(post("/api/ai/triage")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"subject\":\"Lỗi\",\"body\":\"Mô tả lỗi\"}"))
+                .andExpect(status().isBadGateway())
+                .andExpect(jsonPath("$.status").value(502))
+                .andExpect(jsonPath("$.error").value("AI_BAD_OUTPUT"))
+                .andExpect(jsonPath("$.message", not(containsString("Exception"))));
+
+        verify(llmClient, times(2)).complete(anyString(), anyString());
+    }
+
+    @Test
+    void triageLoiBatNgoKhongBaoGioTra500VaKhongLoStackTrace() throws Exception {
+        when(llmClient.complete(anyString(), anyString()))
+                .thenThrow(new IllegalStateException("internal stack detail secret"));
+
+        mvc.perform(post("/api/ai/triage")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"subject\":\"Lỗi\",\"body\":\"Mô tả lỗi\"}"))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.status").value(503))
+                .andExpect(jsonPath("$.error").value("AI_UNAVAILABLE"))
+                .andExpect(jsonPath("$.message", not(containsString("internal stack detail"))));
     }
 }

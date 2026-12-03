@@ -9,6 +9,10 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import vn.rikkei.helpdesk.article.Article;
@@ -18,10 +22,16 @@ import vn.rikkei.helpdesk.common.BusinessException;
 @Service
 public class TriageService {
 
+    private static final Logger log = LoggerFactory.getLogger(TriageService.class);
+
     static final Set<String> VALID_CATEGORIES = Set.of("ACCOUNT", "BILLING", "TECHNICAL", "SHIPPING");
     static final Set<String> VALID_PRIORITIES = Set.of("LOW", "MEDIUM", "HIGH", "URGENT");
     static final int MAX_ARTICLES = 3;
     static final int MAX_REPLY_DRAFT_LENGTH = 1000;
+    private static final int MAX_ATTEMPTS = 2;
+
+    private static final Pattern CODE_FENCE_PATTERN =
+            Pattern.compile("```(?:json)?\\s*([\\s\\S]*?)```", Pattern.CASE_INSENSITIVE);
 
     static final String SYSTEM_PROMPT = """
             Bạn là trợ lý phân loại yêu cầu hỗ trợ khách hàng (HelpDesk) tiếng Việt.
@@ -51,30 +61,57 @@ public class TriageService {
     }
 
     public TriageResponse triage(TriageRequest req) {
-        List<Article> allArticles = articleRepository.findAllByOrderByIdAsc();
-        Map<Long, Article> articleById = new LinkedHashMap<>();
-        for (Article a : allArticles) {
-            articleById.put(a.getId(), a);
+        try {
+            List<Article> allArticles = articleRepository.findAllByOrderByIdAsc();
+            Map<Long, Article> articleById = new LinkedHashMap<>();
+            for (Article a : allArticles) {
+                articleById.put(a.getId(), a);
+            }
+
+            String userPrompt = buildUserPrompt(req, allArticles);
+            JsonNode json = callAndExtractJsonWithSingleRetry(userPrompt);
+
+            String category = parseAllowedEnum(json.get("category"), VALID_CATEGORIES);
+            String priority = parseAllowedEnum(json.get("priority"), VALID_PRIORITIES);
+            boolean needsReview = (category == null || priority == null);
+
+            List<TriageResponse.SuggestedArticle> matchedArticles = collectArticles(json, articleById);
+            String replyDraft = sanitizeReplyDraft(json.get("replyDraft"));
+
+            return new TriageResponse(
+                    category,
+                    priority,
+                    matchedArticles,
+                    replyDraft,
+                    needsReview,
+                    llmProperties.getModel());
+        } catch (BusinessException ex) {
+            throw ex;
+        } catch (Exception ex) {
+            log.warn("Lỗi không mong đợi khi phân loại AI: {}", ex.getClass().getSimpleName());
+            throw new BusinessException(HttpStatus.SERVICE_UNAVAILABLE, "AI_UNAVAILABLE",
+                    "Dịch vụ AI tạm thời không khả dụng");
         }
+    }
 
-        String userPrompt = buildUserPrompt(req, allArticles);
-        String raw = llmClient.complete(SYSTEM_PROMPT, userPrompt);
-        JsonNode json = parseJsonObject(raw);
-
-        String category = parseAllowedEnum(json.get("category"), VALID_CATEGORIES);
-        String priority = parseAllowedEnum(json.get("priority"), VALID_PRIORITIES);
-        boolean needsReview = (category == null || priority == null);
-
-        List<TriageResponse.SuggestedArticle> matchedArticles = collectArticles(json, articleById);
-        String replyDraft = sanitizeReplyDraft(json.get("replyDraft"));
-
-        return new TriageResponse(
-                category,
-                priority,
-                matchedArticles,
-                replyDraft,
-                needsReview,
-                llmProperties.getModel());
+    private JsonNode callAndExtractJsonWithSingleRetry(String userPrompt) {
+        for (int attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+            String promptForAttempt = attempt == 1
+                    ? userPrompt
+                    : userPrompt + "\nLưu ý: Lần trước đầu ra không đúng định dạng JSON. Hãy trả về DUY NHẤT một đối tượng JSON hợp lệ đúng cấu trúc yêu cầu.";
+            try {
+                String raw = llmClient.complete(SYSTEM_PROMPT, promptForAttempt);
+                JsonNode parsed = extractJsonObject(raw, objectMapper);
+                if (parsed != null) {
+                    return parsed;
+                }
+                log.warn("Không trích xuất được JSON hợp lệ từ LLM ở lần gọi thứ {}", attempt);
+            } catch (LlmBadOutputException ex) {
+                log.warn("LLM trả về nội dung không hợp lệ ở lần gọi thứ {}", attempt);
+            }
+        }
+        throw new BusinessException(HttpStatus.BAD_GATEWAY, "AI_BAD_OUTPUT",
+                "Mô hình AI không trả về JSON hợp lệ sau khi thử lại");
     }
 
     private String buildUserPrompt(TriageRequest req, List<Article> articles) {
@@ -97,39 +134,77 @@ public class TriageService {
         return sb.toString();
     }
 
-    private JsonNode parseJsonObject(String raw) {
-        String cleaned = stripCodeFences(raw);
-        try {
-            JsonNode node = objectMapper.readTree(cleaned);
-            if (!node.isObject()) {
-                throw new BusinessException(HttpStatus.BAD_GATEWAY, "AI_INVALID_RESPONSE",
-                        "Mô hình AI không trả về đối tượng JSON hợp lệ");
+    static JsonNode extractJsonObject(String raw, ObjectMapper mapper) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        String trimmed = raw.trim();
+
+        JsonNode direct = tryParseObject(trimmed, mapper);
+        if (direct != null) {
+            return direct;
+        }
+
+        Matcher matcher = CODE_FENCE_PATTERN.matcher(trimmed);
+        while (matcher.find()) {
+            JsonNode fenced = tryParseObject(matcher.group(1).trim(), mapper);
+            if (fenced != null) {
+                return fenced;
             }
-            return node;
-        } catch (BusinessException ex) {
-            throw ex;
+        }
+
+        for (int start = trimmed.indexOf('{'); start >= 0; start = trimmed.indexOf('{', start + 1)) {
+            int end = findMatchingBrace(trimmed, start);
+            if (end > start) {
+                JsonNode candidate = tryParseObject(trimmed.substring(start, end + 1), mapper);
+                if (candidate != null) {
+                    return candidate;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static JsonNode tryParseObject(String text, ObjectMapper mapper) {
+        if (text == null || text.isEmpty() || text.charAt(0) != '{') {
+            return null;
+        }
+        try {
+            JsonNode node = mapper.readTree(text);
+            return node != null && node.isObject() ? node : null;
         } catch (Exception ex) {
-            throw new BusinessException(HttpStatus.BAD_GATEWAY, "AI_INVALID_RESPONSE",
-                    "Không đọc được JSON phản hồi từ mô hình AI");
+            return null;
         }
     }
 
-    private static String stripCodeFences(String raw) {
-        if (raw == null) {
-            return "";
-        }
-        String s = raw.trim();
-        if (s.startsWith("```")) {
-            int firstNewline = s.indexOf('\n');
-            if (firstNewline >= 0) {
-                s = s.substring(firstNewline + 1);
+    private static int findMatchingBrace(String s, int start) {
+        int depth = 0;
+        boolean inString = false;
+        boolean escaped = false;
+        for (int i = start; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (inString) {
+                if (escaped) {
+                    escaped = false;
+                } else if (c == '\\') {
+                    escaped = true;
+                } else if (c == '"') {
+                    inString = false;
+                }
+            } else {
+                if (c == '"') {
+                    inString = true;
+                } else if (c == '{') {
+                    depth++;
+                } else if (c == '}') {
+                    depth--;
+                    if (depth == 0) {
+                        return i;
+                    }
+                }
             }
-            if (s.endsWith("```")) {
-                s = s.substring(0, s.length() - 3);
-            }
-            s = s.trim();
         }
-        return s;
+        return -1;
     }
 
     private static String parseAllowedEnum(JsonNode node, Set<String> allowed) {

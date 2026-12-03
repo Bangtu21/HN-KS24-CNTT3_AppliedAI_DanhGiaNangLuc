@@ -13,9 +13,11 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
+import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -23,6 +25,7 @@ import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMock
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
 import vn.rikkei.helpdesk.ai.LlmProperties;
 
 @SpringBootTest
@@ -165,11 +168,150 @@ class LlmWireIntegrationTest {
             llmProperties.setApiKey("secret-test-key");
             llmProperties.setTimeoutSeconds(1);
 
-            mvc.perform(post("/api/ai/triage")
+            MvcResult res = mvc.perform(post("/api/ai/triage")
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("{\"subject\":\"Lỗi mạng\",\"body\":\"Không tải được trang\"}"))
-                    .andExpect(status().isGatewayTimeout())
-                    .andExpect(jsonPath("$.error").value("AI_TIMEOUT"));
+                    .andExpect(status().isServiceUnavailable())
+                    .andExpect(jsonPath("$.status").value(503))
+                    .andExpect(jsonPath("$.error").value("AI_UNAVAILABLE"))
+                    .andReturn();
+
+            String body = res.getResponse().getContentAsString();
+            assertFalse(body.contains("secret-test-key"));
+            assertFalse(body.contains("Exception"));
+        } finally {
+            llmProperties.setBaseUrl(oldBaseUrl);
+            llmProperties.setApiKey(oldApiKey);
+            llmProperties.setTimeoutSeconds(oldTimeout);
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void llmTraHttp4xxVa5xxTra503AiUnavailableVaKhongLoApiKey() throws Exception {
+        AtomicInteger callCount = new AtomicInteger();
+        AtomicInteger statusToReturn = new AtomicInteger(401);
+
+        HttpServer server = HttpServer.create(new InetSocketAddress(0), 0);
+        server.createContext("/v1/chat/completions", exchange -> {
+            callCount.incrementAndGet();
+            byte[] bytes = "{\"error\":\"Invalid key: sk-super-secret-key-999\"}".getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(statusToReturn.get(), bytes.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(bytes);
+            }
+        });
+        server.start();
+
+        String oldBaseUrl = llmProperties.getBaseUrl();
+        String oldApiKey = llmProperties.getApiKey();
+        int oldTimeout = llmProperties.getTimeoutSeconds();
+        try {
+            llmProperties.setBaseUrl("http://localhost:" + server.getAddress().getPort() + "/v1");
+            llmProperties.setApiKey("sk-super-secret-key-999");
+            llmProperties.setTimeoutSeconds(5);
+
+            // 4xx -> 503 AI_UNAVAILABLE, không retry, không lộ API key
+            MvcResult r401 = mvc.perform(post("/api/ai/triage")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"subject\":\"Lỗi\",\"body\":\"Nội dung\"}"))
+                    .andExpect(status().isServiceUnavailable())
+                    .andExpect(jsonPath("$.status").value(503))
+                    .andExpect(jsonPath("$.error").value("AI_UNAVAILABLE"))
+                    .andReturn();
+            assertFalse(r401.getResponse().getContentAsString().contains("sk-super-secret-key-999"));
+            assertEquals(1, callCount.get());
+
+            // 5xx -> 503 AI_UNAVAILABLE, không retry, không lộ API key
+            statusToReturn.set(500);
+            MvcResult r500 = mvc.perform(post("/api/ai/triage")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"subject\":\"Lỗi\",\"body\":\"Nội dung\"}"))
+                    .andExpect(status().isServiceUnavailable())
+                    .andExpect(jsonPath("$.status").value(503))
+                    .andExpect(jsonPath("$.error").value("AI_UNAVAILABLE"))
+                    .andReturn();
+            assertFalse(r500.getResponse().getContentAsString().contains("sk-super-secret-key-999"));
+            assertEquals(2, callCount.get());
+        } finally {
+            llmProperties.setBaseUrl(oldBaseUrl);
+            llmProperties.setApiKey(oldApiKey);
+            llmProperties.setTimeoutSeconds(oldTimeout);
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void khongKetNoiDuocLlmTra503AiUnavailableVaKhongLoApiKey() throws Exception {
+        int unusedPort;
+        try (ServerSocket socket = new ServerSocket(0)) {
+            unusedPort = socket.getLocalPort();
+        }
+
+        String oldBaseUrl = llmProperties.getBaseUrl();
+        String oldApiKey = llmProperties.getApiKey();
+        int oldTimeout = llmProperties.getTimeoutSeconds();
+        try {
+            llmProperties.setBaseUrl("http://127.0.0.1:" + unusedPort + "/v1");
+            llmProperties.setApiKey("sk-never-leak-me");
+            llmProperties.setTimeoutSeconds(2);
+
+            MvcResult res = mvc.perform(post("/api/ai/triage")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"subject\":\"Lỗi\",\"body\":\"Nội dung\"}"))
+                    .andExpect(status().isServiceUnavailable())
+                    .andExpect(jsonPath("$.status").value(503))
+                    .andExpect(jsonPath("$.error").value("AI_UNAVAILABLE"))
+                    .andReturn();
+
+            String body = res.getResponse().getContentAsString();
+            assertFalse(body.contains("sk-never-leak-me"));
+            assertFalse(body.contains("ConnectException"));
+        } finally {
+            llmProperties.setBaseUrl(oldBaseUrl);
+            llmProperties.setApiKey(oldApiKey);
+            llmProperties.setTimeoutSeconds(oldTimeout);
+        }
+    }
+
+    @Test
+    void llmTraJsonHongCaHaiLanQuaHttpTra502AiBadOutput() throws Exception {
+        AtomicInteger callCount = new AtomicInteger();
+
+        HttpServer server = HttpServer.create(new InetSocketAddress(0), 0);
+        server.createContext("/v1/chat/completions", exchange -> {
+            callCount.incrementAndGet();
+            String openAiResp = objectMapper.writeValueAsString(Map.of(
+                    "choices", new Object[]{
+                            Map.of("message", Map.of("role", "assistant", "content", "Đây không phải JSON hợp lệ"))
+                    }));
+            byte[] bytes = openAiResp.getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, bytes.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(bytes);
+            }
+        });
+        server.start();
+
+        String oldBaseUrl = llmProperties.getBaseUrl();
+        String oldApiKey = llmProperties.getApiKey();
+        int oldTimeout = llmProperties.getTimeoutSeconds();
+        try {
+            llmProperties.setBaseUrl("http://localhost:" + server.getAddress().getPort() + "/v1");
+            llmProperties.setApiKey("secret-test-key");
+            llmProperties.setTimeoutSeconds(5);
+
+            mvc.perform(post("/api/ai/triage")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"subject\":\"Lỗi\",\"body\":\"Nội dung\"}"))
+                    .andExpect(status().isBadGateway())
+                    .andExpect(jsonPath("$.status").value(502))
+                    .andExpect(jsonPath("$.error").value("AI_BAD_OUTPUT"));
+
+            // Đảm bảo đã gọi lại đúng 1 lần (tổng 2 lần)
+            assertEquals(2, callCount.get());
         } finally {
             llmProperties.setBaseUrl(oldBaseUrl);
             llmProperties.setApiKey(oldApiKey);
