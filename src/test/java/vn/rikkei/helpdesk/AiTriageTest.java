@@ -52,8 +52,7 @@ class AiTriageTest {
                   "category": "BILLING",
                   "priority": "URGENT",
                   "articleIds": [3],
-                  "replyDraft": "Chào anh/chị, vui lòng cung cấp mã giao dịch để bộ phận thanh toán hỗ trợ hoàn tiền trong 3–5 ngày làm việc.",
-                  "needsReview": false
+                  "replyDraft": "Chào anh/chị, vui lòng cung cấp mã giao dịch để bộ phận thanh toán hỗ trợ hoàn tiền trong 3–5 ngày làm việc."
                 }
                 """);
 
@@ -133,8 +132,7 @@ class AiTriageTest {
                   "category": "TECHNICAL",
                   "priority": "MEDIUM",
                   "articleIds": [4],
-                  "replyDraft": "Chào anh/chị, vui lòng xoá bộ nhớ đệm và cập nhật ứng dụng.",
-                  "needsReview": false
+                  "replyDraft": "Chào anh/chị, vui lòng xoá bộ nhớ đệm và cập nhật ứng dụng."
                 }
                 """);
 
@@ -156,8 +154,7 @@ class AiTriageTest {
                   "category": "BILLING",
                   "priority": "HIGH",
                   "articleIds": [3, 999],
-                  "replyDraft": "Chào anh/chị, chúng tôi đã tiếp nhận yêu cầu.",
-                  "needsReview": false
+                  "replyDraft": "Chào anh/chị, chúng tôi đã tiếp nhận yêu cầu."
                 }
                 ```
                 """);

@@ -1,7 +1,7 @@
 # Bài làm Applied AI
 
 Họ tên: Bàng Trọng Tú
-Mã sinh viên: B24DTCN444
+Mã sinh viên: 101078
 Lớp: CNTT3
 Repository: 
 Công cụ AI đã dùng (ví dụ ChatGPT, Gemini, Claude, Copilot): Gemini
