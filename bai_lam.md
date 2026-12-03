@@ -27,7 +27,17 @@ Công cụ AI đã dùng (ví dụ ChatGPT, Gemini, Claude, Copilot): Gemini
 ## 3. Tính năng AI POST /api/ai/triage (Mục 4.3)
 
 ### Prompt hệ thống bạn dùng (dán nguyên văn)
+ok tiếp theo là Tầng Junior – Trợ lý phân loại yêu cầu dùng LLM. Nhân viên sẽ dán tiêu đề và nội dung yêu cầu của khách; hệ thống dùng LLM gợi ý nhóm, mức ưu tiên, bài viết hướng dẫn liên quan và soạn nháp câu trả lời. Enpoint này sẽ chỉ gợi ý, không lưu vào cơ sở dữ liệu. Chức năng đầu tiên sẽ là API - POST /api/ai/triage
+{ "subject": "Bị trừ tiền 2 lần", "body": "Đơn #A12 bị trừ tiền 2 lần..." }
+->  200
+{ "category": "BILLING", "priority": "URGENT",
+  "articles": [ { "id": 3, "title": "Hoàn tiền khi bị trừ tiền 2  lần" } ],
 
+  "replyDraft": "Chào anh/chị , ...",
+  "needsReview": false, "model": "gemini-2.5-flash" }
+
+• Đầu vào: subject bắt buộc, không rỗng, tối đa 200 ký tự; body bắt buộc, không 
+rỗng, tối đa 4000 ký tự. Sai: 400 VALIDATION_FAILED và không gọi LLM.
 ### Bạn xử lý thế nào khi mô hình trả sai định dạng, bịa dữ liệu, hoặc dịch vụ lỗi
 
 ### Một lần AI (trợ lý lập trình) gợi ý sai và bạn phát hiện ra
